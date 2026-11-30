@@ -2961,7 +2961,11 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
+        // Bizmed: uzak ekran pencereye sigdirilir.
+        if crate::common::bizdesk_fit_once(&mut config.view_style, &mut config.options) {
+            config.store(&self.id);
+        }
         self.remember = !config.password.is_empty();
         self.config = config;
 

@@ -2597,6 +2597,41 @@ fn apply_bizdesk_settings() {
         &buildin_settings,
         true,
     );
+    // Kilitli degil: teknisyen baska bir gorunum secebilir (bkz. bizdesk_fit_once).
+    config::DEFAULT_DISPLAY_SETTINGS.write().unwrap().insert(
+        keys::OPTION_VIEW_STYLE.to_owned(),
+        BIZDESK_FITTED_VIEW.to_owned(),
+    );
+}
+
+// Uzak ekran, teknisyenin penceresine sigdirilarak gosterilir.
+const BIZDESK_FITTED_VIEW: &str = "adaptive";
+const BIZDESK_FITTED_MARK: &str = "bizdesk-fitted";
+
+/// Sigdirma varsayilan olmadan once bir bilgisayar icin kaydedilen ayar, ekrani ozgun
+/// boyutunda gostermeye devam ederdi. Bilgisayar basina bir kez degistirilir; sonradan
+/// secilen gorunum korunur. Ayar degistiyse ve kaydedilmesi gerekiyorsa `true`.
+pub fn bizdesk_fit_once(view_style: &mut String, options: &mut HashMap<String, String>) -> bool {
+    if options.contains_key(BIZDESK_FITTED_MARK) {
+        return false;
+    }
+    *view_style = BIZDESK_FITTED_VIEW.to_owned();
+    options.insert(BIZDESK_FITTED_MARK.to_owned(), "Y".to_owned());
+    true
+}
+
+#[cfg(test)]
+mod bizdesk_view_tests {
+    #[test]
+    fn the_screen_is_fitted_once_and_a_later_choice_stays() {
+        let mut view = "original".to_owned();
+        let mut options = Default::default();
+        assert!(super::bizdesk_fit_once(&mut view, &mut options));
+        assert_eq!(view, "adaptive");
+        view = "original".to_owned();
+        assert!(!super::bizdesk_fit_once(&mut view, &mut options));
+        assert_eq!(view, "original");
+    }
 }
 
 // Quick Support (BizmedDestek-qs): son kullanici hicbir ayara mudahale edemez, yalnizca kimlik ve parolayi gorur.

@@ -29,6 +29,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
+import 'common/widgets/bizdesk_device.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -2348,10 +2349,37 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     password = null;
   }
   if (type != null && id != null) {
+    _openUriLink(type, id,
+        password: password,
+        loginMethod: loginMethod,
+        switchUuid: switchUuid,
+        forceRelay: forceRelay);
+    return true;
+  }
+
+  return false;
+}
+
+Future<void> _openUriLink(UriLinkType type, String id,
+    {String? password,
+    required String loginMethod,
+    String? switchUuid,
+    bool? forceRelay}) async {
+  bool? isSharedPassword;
+  if ((password == null || password.isEmpty) &&
+      loginMethod.isEmpty &&
+      switchUuid == null) {
+    final shared = await bizdeskSharedPassword(id);
+    if (shared != null) {
+      password = shared;
+      isSharedPassword = true;
+    }
+  }
     switch (type) {
       case UriLinkType.remoteDesktop:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newRemoteDesktop(id!,
+          rustDeskWinManager.newRemoteDesktop(id,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password,
               switchUuid: switchUuid,
@@ -2360,45 +2388,45 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         break;
       case UriLinkType.fileTransfer:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newFileTransfer(id!,
+          rustDeskWinManager.newFileTransfer(id,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.viewCamera:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newViewCamera(id!,
+          rustDeskWinManager.newViewCamera(id,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.portForward:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newPortForward(id!, false,
+          rustDeskWinManager.newPortForward(id, false,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.rdp:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newPortForward(id!, true,
+          rustDeskWinManager.newPortForward(id, true,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.terminal:
         Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newTerminal(id!,
+          rustDeskWinManager.newTerminal(id,
+              isSharedPassword: isSharedPassword,
               loginMethod: loginMethod,
               password: password, forceRelay: forceRelay);
         });
         break;
     }
-
-    return true;
-  }
-
-  return false;
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {
@@ -2557,6 +2585,16 @@ connectMainDesktop(String id,
     String? connToken,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
+  // Bizmed: panelde kayitli parola varsa sorulmadan kullanilir.
+  if ((password == null || password.isEmpty) &&
+      loginMethod.isEmpty &&
+      connToken == null) {
+    final shared = await bizdeskSharedPassword(id);
+    if (shared != null) {
+      password = shared;
+      isSharedPassword = true;
+    }
+  }
   if (isFileTransfer) {
     await rustDeskWinManager.newFileTransfer(id,
         loginMethod: loginMethod,

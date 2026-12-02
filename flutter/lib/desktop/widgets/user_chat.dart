@@ -14,6 +14,7 @@ import 'package:http/http.dart' as direct;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../utils/http_service.dart' as http;
 import 'chat_audio.dart';
@@ -108,15 +109,26 @@ class UserChat {
         (json['counts'] as Map)
             .forEach((k, v) => counts[k.toString()] = (v as num).toInt());
       }
+      final nudges = json is Map && json['nudges'] is List
+          ? (json['nudges'] as List).map((e) => e.toString()).toSet()
+          : <String>{};
       final senders = counts.entries
           .where((e) => e.value > (unread[e.key] ?? 0) && e.key != openWith)
           .map((e) => e.key)
           .toList();
       unread.value = counts;
       if (senders.isNotEmpty) {
-        showToast('Yeni mesajınız var');
-        ChatAudio.notify('Bizmed Destek',
-            '${senders.join(', ')}: yeni mesaj gönderdi');
+        final nudgedBy = senders.where(nudges.contains).toList();
+        if (nudgedBy.isNotEmpty) {
+          showToast('${nudgedBy.join(', ')} sizi dürttü');
+          ChatAudio.notify(
+              'Bizmed Destek', '${nudgedBy.join(', ')} sizi dürttü!');
+          shakeWindow();
+        } else {
+          showToast('Yeni mesajınız var');
+          ChatAudio.notify('Bizmed Destek',
+              '${senders.join(', ')}: yeni mesaj gönderdi');
+        }
       }
     } catch (e) {
       debugPrint('chat unread: $e');
@@ -139,6 +151,45 @@ class UserChat {
       debugPrint('chat fetch: $e');
     }
     return [];
+  }
+
+  /// Başarılıysa `null`, değilse gösterilecek hata.
+  static Future<String?> sendNudge(String peer) async {
+    try {
+      final resp = await http.post(await _uri('/api/chat'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'to': peer, 'kind': 'nudge'}));
+      if (resp.statusCode == 200) return null;
+      if (resp.statusCode == 429) return 'Çok sık dürtüyorsunuz, biraz bekleyin';
+      return 'Dürtme gönderilemedi';
+    } catch (e) {
+      debugPrint('chat nudge: $e');
+      return 'Dürtme gönderilemedi';
+    }
+  }
+
+  static bool _shaking = false;
+
+  /// Uygulama penceresini kısa süre titretir ve öne getirir.
+  static Future<void> shakeWindow() async {
+    if (_shaking) return;
+    _shaking = true;
+    try {
+      if (await windowManager.isMinimized()) await windowManager.restore();
+      await windowManager.show();
+      final origin = await windowManager.getPosition();
+      for (var i = 0; i < 14; i++) {
+        final dx = i.isEven ? 12.0 : -12.0;
+        final dy = (i % 4 < 2) ? 5.0 : -5.0;
+        await windowManager.setPosition(origin + Offset(dx, dy));
+        await Future.delayed(const Duration(milliseconds: 40));
+      }
+      await windowManager.setPosition(origin);
+    } catch (e) {
+      debugPrint('shake window: $e');
+    } finally {
+      _shaking = false;
+    }
   }
 
   static Future<bool> send(String peer, String text) async {
@@ -228,6 +279,7 @@ class _ChatDialogState extends State<_ChatDialog> {
   Timer? _timer;
   int _last = 0;
   bool _loading = false;
+  bool _loadedOnce = false;
   bool _sendingText = false;
   bool _showEmoji = false;
   bool _dragging = false;
@@ -279,19 +331,28 @@ class _ChatDialogState extends State<_ChatDialog> {
       final rows = await UserChat.fetch(widget.user.name, after: _last);
       if (!mounted || rows.isEmpty) return;
       var added = false;
+      var nudged = false;
       setState(() {
         for (final r in rows) {
           if (_msgs.any((m) => m['id'] == r['id'])) continue;
           _msgs.add(r);
           added = true;
+          if (_loadedOnce && r['kind'] == 'nudge' && r['mine'] != true) {
+            nudged = true;
+          }
           final ts = (r['ts'] as num).toInt();
           if (ts > _last) _last = ts;
         }
       });
       UserChat.unread.remove(widget.user.name);
       if (added) _toBottom();
+      if (nudged) {
+        ChatAudio.notify('Bizmed Destek', '${widget.user.name} sizi dürttü!');
+        UserChat.shakeWindow();
+      }
     } finally {
       _loading = false;
+      _loadedOnce = true;
     }
   }
 
@@ -334,6 +395,15 @@ class _ChatDialogState extends State<_ChatDialog> {
       }
     } finally {
       _sendingText = false;
+    }
+    if (mounted) await _load();
+  }
+
+  Future<void> _nudge() async {
+    final error = await UserChat.sendNudge(widget.user.name);
+    if (error != null) {
+      showToast(error);
+      return;
     }
     if (mounted) await _load();
   }
@@ -596,6 +666,15 @@ class _ChatDialogState extends State<_ChatDialog> {
   Widget _content(Map<String, dynamic> m, Color? textColor) {
     final id = m['id'].toString();
     final kind = (m['kind'] ?? 'text').toString();
+    if (kind == 'nudge') {
+      return Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.vibration, size: 20, color: textColor),
+        const SizedBox(width: 6),
+        Text(m['mine'] == true ? 'Dürttünüz' : 'Sizi dürttü',
+            style: _messageStyle(textColor)
+                .copyWith(fontStyle: FontStyle.italic)),
+      ]);
+    }
     if (kind == 'voice') {
       final seconds = (((m['duration'] ?? 0) as num) / 1000).round();
       return Row(mainAxisSize: MainAxisSize.min, children: [
@@ -806,6 +885,10 @@ class _ChatDialogState extends State<_ChatDialog> {
             tooltip: 'Sesli mesaj kaydet',
             onPressed: _status.isEmpty ? _startVoice : null,
             icon: const Icon(Icons.mic_none, size: 20)),
+        IconButton(
+            tooltip: 'Dürt (karşı tarafın ekranını titret)',
+            onPressed: _nudge,
+            icon: const Icon(Icons.vibration, size: 20)),
         _fontMenu(),
         const Spacer(),
         Flexible(

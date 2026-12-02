@@ -125,7 +125,7 @@ class ChatAudio {
   static bool _nidAdded = false;
   static Timer? _nidTimer;
 
-  static void _windowsNotify(String title, String body) {
+  static void _windowsNotify(String title, String body, bool sound) {
     final user32 = DynamicLibrary.open('user32.dll');
     final shell32 = DynamicLibrary.open('shell32.dll');
     final kernel32 = DynamicLibrary.open('kernel32.dll');
@@ -178,12 +178,14 @@ class ChatAudio {
       shellNotify(_nimModify, _nid!);
     }
 
-    final playSound = winmm.lookupFunction<
-        Int32 Function(Pointer<Utf16>, IntPtr, Uint32),
-        int Function(Pointer<Utf16>, int, int)>('PlaySoundW');
-    final alias = 'SystemNotification'.toNativeUtf16();
-    playSound(alias, 0, 0x10000 | 0x1); // SND_ALIAS | SND_ASYNC
-    calloc.free(alias);
+    if (sound) {
+      final playSound = winmm.lookupFunction<
+          Int32 Function(Pointer<Utf16>, IntPtr, Uint32),
+          int Function(Pointer<Utf16>, int, int)>('PlaySoundW');
+      final alias = 'SystemNotification'.toNativeUtf16();
+      playSound(alias, 0, 0x10000 | 0x1); // SND_ALIAS | SND_ASYNC
+      calloc.free(alias);
+    }
 
     _nidTimer?.cancel();
     _nidTimer = Timer(const Duration(seconds: 12), () {
@@ -206,10 +208,11 @@ class ChatAudio {
     }
   }
 
-  static Future<void> notify(String title, String body) async {
+  static Future<void> notify(String title, String body,
+      {bool sound = true}) async {
     try {
       if (Platform.isWindows) {
-        _windowsNotify(title, body);
+        _windowsNotify(title, body, sound);
       } else if (Platform.isLinux) {
         await Process.start('notify-send', ['-a', 'Bizmed Destek', title, body],
             mode: ProcessStartMode.detached);

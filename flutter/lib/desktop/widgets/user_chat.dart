@@ -37,6 +37,53 @@ const _fontFamilies = <String>[
 ];
 const _emojiFallback = ['Segoe UI Emoji', 'Noto Color Emoji'];
 
+// Klavye kısa yolları: ":)" yazınca 🙂 olur.
+const _emoticons = <String, String>{
+  ':)': '🙂',
+  ':-)': '🙂',
+  '=)': '🙂',
+  ':(': '🙁',
+  ':-(': '🙁',
+  ":'(": '😢',
+  ':D': '😃',
+  ':-D': '😃',
+  ';)': '😉',
+  ';-)': '😉',
+  ':P': '😛',
+  ':p': '😛',
+  ':-P': '😛',
+  ':O': '😮',
+  ':o': '😮',
+  ':*': '😘',
+  ':|': '😐',
+  '<3': '❤️',
+  'B)': '😎',
+  '(y)': '👍',
+  '(Y)': '👍',
+  '(n)': '👎',
+  '(N)': '👎',
+};
+
+final _emoticonKeys = (_emoticons.keys.toList()
+  ..sort((a, b) => b.length.compareTo(a.length)));
+final _emoticonPattern = RegExp(
+    '(?<=^|\\s)(${_emoticonKeys.map(RegExp.escape).join('|')})(?=\\s|\$)');
+
+String _replaceEmoticons(String text) =>
+    text.replaceAllMapped(_emoticonPattern, (m) => _emoticons[m[0]!]!);
+
+/// Metnin sonu bir kısa yolsa onu emojiyle değiştirilmiş hâli, değilse `null`.
+String? _liveEmoticon(String text) {
+  for (final key in _emoticonKeys) {
+    if (!text.endsWith(key)) continue;
+    final before = text.length - key.length;
+    if (before == 0 || RegExp(r'\s').hasMatch(text[before - 1])) {
+      return text.substring(0, before) + _emoticons[key]!;
+    }
+  }
+  return null;
+}
+
 const _emojis = [
   '😀', '😃', '😄', '😁', '😅', '😂', '🤣', '😊', '🙂', '😉', //
   '😍', '😘', '😎', '🤩', '🥳', '🤔', '🤨', '😐', '🙄', '😏',
@@ -122,12 +169,14 @@ class UserChat {
         if (nudgedBy.isNotEmpty) {
           showToast('${nudgedBy.join(', ')} sizi dürttü');
           ChatAudio.notify(
-              'Bizmed Destek', '${nudgedBy.join(', ')} sizi dürttü!');
+              'Bizmed Destek', '${nudgedBy.join(', ')} sizi dürttü!',
+              sound: !muted);
           shakeWindow();
         } else {
           showToast('Yeni mesajınız var');
           ChatAudio.notify('Bizmed Destek',
-              '${senders.join(', ')}: yeni mesaj gönderdi');
+              '${senders.join(', ')}: yeni mesaj gönderdi',
+              sound: !muted);
         }
       }
     } catch (e) {
@@ -136,7 +185,7 @@ class UserChat {
   }
 
   static Future<List<Map<String, dynamic>>> fetch(String peer,
-      {int after = 0}) async {
+      {int after = 0, void Function(int readUpto, bool typing)? onMeta}) async {
     try {
       final resp = await http.get(
           await _uri('/api/chat',
@@ -144,6 +193,10 @@ class UserChat {
           headers: getHttpHeaders());
       if (resp.statusCode != 200) return [];
       final json = jsonDecode(decode_http_response(resp));
+      if (json is Map && onMeta != null) {
+        onMeta(((json['read_upto'] ?? 0) as num).toInt(),
+            json['typing'] == true);
+      }
       if (json is Map && json['data'] is List) {
         return (json['data'] as List).cast<Map<String, dynamic>>();
       }
@@ -192,17 +245,34 @@ class UserChat {
     }
   }
 
-  static Future<bool> send(String peer, String text) async {
+  static Future<bool> send(String peer, String text, {String? replyTo}) async {
     try {
       final resp = await http.post(await _uri('/api/chat'),
           headers: _jsonHeaders(),
-          body: jsonEncode({'to': peer, 'text': text}));
+          body: jsonEncode({
+            'to': peer,
+            'text': text,
+            if (replyTo != null) 'reply_to': replyTo,
+          }));
       return resp.statusCode == 200;
     } catch (e) {
       debugPrint('chat send: $e');
       return false;
     }
   }
+
+  /// "Yazıyor…" bilgisi; hata olursa sessizce geçilir.
+  static Future<void> sendTyping(String peer) async {
+    try {
+      await http.post(await _uri('/api/chat/typing'),
+          headers: _jsonHeaders(), body: jsonEncode({'to': peer}));
+    } catch (_) {}
+  }
+
+  static const _muteKey = 'bizdesk-chat-mute';
+  static bool get muted => bind.mainGetLocalOption(key: _muteKey) == 'Y';
+  static void setMuted(bool value) =>
+      bind.mainSetLocalOption(key: _muteKey, value: value ? 'Y' : '');
 
   // Dosya aktarımı olağan 30 saniyelik istek sınırını aşabilir. Vekil sunucu
   // ayarlıysa uygulamanın kendi HTTP yolu kullanılır.
@@ -280,6 +350,10 @@ class _ChatDialogState extends State<_ChatDialog> {
   int _last = 0;
   bool _loading = false;
   bool _loadedOnce = false;
+  int _readUpto = 0;
+  bool _peerTyping = false;
+  Map<String, dynamic>? _replyTo;
+  DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
   bool _sendingText = false;
   bool _showEmoji = false;
   bool _dragging = false;
@@ -328,8 +402,22 @@ class _ChatDialogState extends State<_ChatDialog> {
     if (_loading) return;
     _loading = true;
     try {
-      final rows = await UserChat.fetch(widget.user.name, after: _last);
-      if (!mounted || rows.isEmpty) return;
+      var readUpto = _readUpto;
+      var typing = _peerTyping;
+      final rows = await UserChat.fetch(widget.user.name,
+          after: _last, onMeta: (r, t) {
+        readUpto = r;
+        typing = t;
+      });
+      if (!mounted) return;
+      if (readUpto != _readUpto || typing != _peerTyping) {
+        setState(() {
+          _readUpto = readUpto;
+          _peerTyping = typing;
+        });
+        if (typing) _toBottom();
+      }
+      if (rows.isEmpty) return;
       var added = false;
       var nudged = false;
       setState(() {
@@ -347,7 +435,8 @@ class _ChatDialogState extends State<_ChatDialog> {
       UserChat.unread.remove(widget.user.name);
       if (added) _toBottom();
       if (nudged) {
-        ChatAudio.notify('Bizmed Destek', '${widget.user.name} sizi dürttü!');
+        ChatAudio.notify('Bizmed Destek', '${widget.user.name} sizi dürttü!',
+            sound: !UserChat.muted);
         UserChat.shakeWindow();
       }
     } finally {
@@ -381,22 +470,43 @@ class _ChatDialogState extends State<_ChatDialog> {
   }
 
   Future<void> _send() async {
-    final text = _ctrl.text.trim();
+    final text = _replaceEmoticons(_ctrl.text.trim());
     if (text.isEmpty || _sendingText) return;
     _sendingText = true;
+    final reply = _replyTo;
     _ctrl.clear();
-    setState(() => _showEmoji = false);
+    setState(() {
+      _showEmoji = false;
+      _replyTo = null;
+    });
     _focus.requestFocus();
     try {
-      if (!await UserChat.send(widget.user.name, text)) {
+      if (!await UserChat.send(widget.user.name, text,
+          replyTo: reply?['id']?.toString())) {
         showToast('Mesaj gönderilemedi');
         if (mounted && _ctrl.text.isEmpty) _ctrl.text = text;
+        if (mounted) setState(() => _replyTo = reply);
         return;
       }
     } finally {
       _sendingText = false;
     }
     if (mounted) await _load();
+  }
+
+  // Yazarken kısa yollar (:) :D ...) emojiye dönüşür; karşı tarafa "yazıyor…" gider.
+  void _onChanged(String text) {
+    final converted = _liveEmoticon(text);
+    if (converted != null) {
+      _ctrl.value = TextEditingValue(
+          text: converted,
+          selection: TextSelection.collapsed(offset: converted.length));
+    }
+    if (text.isNotEmpty &&
+        DateTime.now().difference(_typingSent) > const Duration(seconds: 3)) {
+      _typingSent = DateTime.now();
+      UserChat.sendTyping(widget.user.name);
+    }
   }
 
   Future<void> _nudge() async {
@@ -732,30 +842,100 @@ class _ChatDialogState extends State<_ChatDialog> {
         time.day == now.day;
     final stamp =
         '${today ? '' : '${two(time.day)}.${two(time.month)} '}${two(time.hour)}:${two(time.minute)}';
+    final read = mine && (m['ts'] as num).toInt() <= _readUpto;
+    final subtle = mine ? Colors.white70 : Theme.of(context).hintColor;
+    final reply = m['reply'];
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      constraints: const BoxConstraints(maxWidth: 400),
+      decoration: BoxDecoration(
+        color:
+            mine ? MyTheme.accent.withOpacity(0.85) : color.surfaceVariant,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (reply is Map)
+            _quote(reply.cast<String, dynamic>(),
+                mine ? Colors.white : null, subtle),
+          _content(m, mine ? Colors.white : null),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(stamp, style: TextStyle(fontSize: 10, color: subtle)),
+            if (mine) ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: read ? 'Okundu' : 'Gönderildi',
+                child: Icon(read ? Icons.done_all : Icons.done,
+                    size: 13, color: read ? Colors.lightBlueAccent : subtle),
+              ),
+            ],
+          ]),
+        ],
+      ),
+    );
+    final replyButton = IconButton(
+      tooltip: 'Yanıtla',
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      onPressed: () {
+        setState(() => _replyTo = m);
+        _focus.requestFocus();
+      },
+      icon: Icon(Icons.reply, size: 16, color: Theme.of(context).hintColor),
+    );
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        constraints: const BoxConstraints(maxWidth: 400),
-        decoration: BoxDecoration(
-          color: mine
-              ? MyTheme.accent.withOpacity(0.85)
-              : color.surfaceVariant,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _content(m, mine ? Colors.white : null),
-            Text(stamp,
-                style: TextStyle(
-                    fontSize: 10,
-                    color:
-                        mine ? Colors.white70 : Theme.of(context).hintColor)),
-          ],
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: mine
+            ? [replyButton, Flexible(child: bubble)]
+            : [Flexible(child: bubble), replyButton],
+      ),
+    );
+  }
+
+  /// Yanıtlanan mesajın kısa özeti.
+  String _snippet(Map<String, dynamic> m) {
+    switch ((m['kind'] ?? 'text').toString()) {
+      case 'voice':
+        return 'Sesli mesaj';
+      case 'file':
+        return 'Dosya: ${(m['name'] ?? '').toString()}';
+      case 'nudge':
+        return 'Dürtme';
+      default:
+        return (m['text'] ?? '').toString();
+    }
+  }
+
+  Widget _quote(Map<String, dynamic> reply, Color? textColor, Color bar) {
+    final who = reply['mine'] == true
+        ? 'Siz'
+        : widget.user.displayNameOrName;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(left: 8),
+      decoration:
+          BoxDecoration(border: Border(left: BorderSide(color: bar, width: 3))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(who,
+              style: TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w600, color: textColor)),
+          Text(_snippet(reply),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 12,
+                  color: textColor?.withOpacity(0.85),
+                  fontFamilyFallback: _emojiFallback)),
+        ],
       ),
     );
   }
@@ -849,7 +1029,44 @@ class _ChatDialogState extends State<_ChatDialog> {
   }
 
   Widget _inputBar() {
+    final replying = _replyTo;
     return Column(mainAxisSize: MainAxisSize.min, children: [
+      if (replying != null)
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.only(left: 8),
+          decoration: BoxDecoration(
+              border: Border(
+                  left: BorderSide(color: MyTheme.accent, width: 3))),
+          child: Row(children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                      replying['mine'] == true
+                          ? 'Kendinize yanıt'
+                          : '${widget.user.displayNameOrName} kişisine yanıt',
+                      style: const TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.w600)),
+                  Text(_snippet(replying),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).hintColor,
+                          fontFamilyFallback: _emojiFallback)),
+                ],
+              ),
+            ),
+            IconButton(
+                tooltip: 'Yanıtı iptal et',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _replyTo = null),
+                icon: const Icon(Icons.close, size: 16)),
+          ]),
+        ),
       Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
         Expanded(
           child: TextField(
@@ -862,6 +1079,7 @@ class _ChatDialogState extends State<_ChatDialog> {
             keyboardType: TextInputType.multiline,
             textInputAction: TextInputAction.newline,
             style: _messageStyle(null),
+            onChanged: _onChanged,
             decoration: const InputDecoration(
                 hintText: 'Mesaj yazın…',
                 counterText: '',
@@ -889,6 +1107,17 @@ class _ChatDialogState extends State<_ChatDialog> {
             tooltip: 'Dürt (karşı tarafın ekranını titret)',
             onPressed: _nudge,
             icon: const Icon(Icons.vibration, size: 20)),
+        IconButton(
+            tooltip: UserChat.muted
+                ? 'Bildirim sesi kapalı (açmak için tıklayın)'
+                : 'Bildirim sesi açık (kapatmak için tıklayın)',
+            onPressed: () =>
+                setState(() => UserChat.setMuted(!UserChat.muted)),
+            icon: Icon(
+                UserChat.muted
+                    ? Icons.notifications_off_outlined
+                    : Icons.notifications_active_outlined,
+                size: 20)),
         _fontMenu(),
         const Spacer(),
         Flexible(
@@ -951,6 +1180,18 @@ class _ChatDialogState extends State<_ChatDialog> {
                         itemCount: _msgs.length,
                         itemBuilder: (_, i) => _bubble(_msgs[i])),
               ),
+              if (_peerTyping)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 4),
+                    child: Text('${widget.user.displayNameOrName} yazıyor…',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontStyle: FontStyle.italic,
+                            color: Theme.of(context).hintColor)),
+                  ),
+                ),
               if (_status.isNotEmpty) ...[
                 const LinearProgressIndicator(),
                 Text(_status,

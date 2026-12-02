@@ -108,10 +108,16 @@ class UserChat {
         (json['counts'] as Map)
             .forEach((k, v) => counts[k.toString()] = (v as num).toInt());
       }
-      final grew = counts.entries
-          .any((e) => e.value > (unread[e.key] ?? 0) && e.key != openWith);
+      final senders = counts.entries
+          .where((e) => e.value > (unread[e.key] ?? 0) && e.key != openWith)
+          .map((e) => e.key)
+          .toList();
       unread.value = counts;
-      if (grew) showToast('Yeni mesajınız var');
+      if (senders.isNotEmpty) {
+        showToast('Yeni mesajınız var');
+        ChatAudio.notify('Bizmed Destek',
+            '${senders.join(', ')}: yeni mesaj gönderdi');
+      }
     } catch (e) {
       debugPrint('chat unread: $e');
     }

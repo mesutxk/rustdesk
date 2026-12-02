@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -112,6 +113,43 @@ class ChatAudio {
       }
     }
     return _player != null;
+  }
+
+  // Sağ alt köşede sistem bildirimi (Windows'ta bildirim sesiyle birlikte).
+  static const _toastScript = r'''
+$ErrorActionPreference = 'Stop'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$t = [Security.SecurityElement]::Escape($env:BZ_TITLE)
+$b = [Security.SecurityElement]::Escape($env:BZ_BODY)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template=""ToastGeneric""><text>$t</text><text>$b</text></binding></visual><audio src=""ms-winsoundevent:Notification.IM""/></toast>")
+$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+''';
+
+  static Future<void> notify(String title, String body) async {
+    try {
+      if (Platform.isWindows) {
+        final encoded = base64.encode(
+            _toastScript.codeUnits.expand((c) => [c & 0xff, c >> 8]).toList());
+        await Process.start(
+            'powershell',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-WindowStyle',
+              'Hidden',
+              '-EncodedCommand',
+              encoded
+            ],
+            environment: {'BZ_TITLE': title, 'BZ_BODY': body},
+            mode: ProcessStartMode.detached);
+      } else if (Platform.isLinux) {
+        await Process.start('notify-send', ['-a', 'Bizmed Destek', title, body],
+            mode: ProcessStartMode.detached);
+      }
+    } catch (_) {}
   }
 
   static void stopPlaying() {

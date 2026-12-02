@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -416,6 +417,7 @@ class _GeneralState extends State<_General> {
       controller: scrollController,
       children: [
         if (!isWeb) service(),
+        if (!isWeb) updateCard(),
         theme(),
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) hwcodec(),
@@ -426,6 +428,61 @@ class _GeneralState extends State<_General> {
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
+  }
+
+  bool _checkingUpdate = false;
+  String _updateStatus = '';
+
+  // Yeni sürüm varsa denetler ve (kuruluysa) kendiliğinden indirip günceller.
+  Future<void> _checkForUpdate() async {
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatus = 'Güncellemeler denetleniyor…';
+    });
+    bind.mainGetSoftwareUpdateUrl();
+    var newVersion = '';
+    for (var i = 0; i < 20 && newVersion.isEmpty; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (!mounted) return;
+      newVersion = bind.mainGetNewVersion();
+    }
+    if (newVersion.isEmpty) {
+      final current = await bind.mainGetVersion();
+      if (!mounted) return;
+      setState(() {
+        _checkingUpdate = false;
+        _updateStatus = 'Güncel sürümü kullanıyorsunuz (v$current).';
+      });
+      return;
+    }
+    final url = stateGlobal.updateUrl.value.isNotEmpty
+        ? stateGlobal.updateUrl.value
+        : 'https://destek.bizmed.com.tr/update/$newVersion';
+    final canInstall = (isWindows || isMacOS) && bind.mainIsInstalled();
+    setState(() {
+      _checkingUpdate = false;
+      _updateStatus = canInstall
+          ? 'Yeni sürüm bulundu: v$newVersion. İndiriliyor…'
+          : 'Yeni sürüm bulundu: v$newVersion. İndirme sayfası açılıyor…';
+    });
+    if (canInstall) {
+      await handleUpdate(url);
+    } else {
+      await launchUrl(Uri.parse('https://destek.bizmed.com.tr/indir'));
+    }
+  }
+
+  Widget updateCard() {
+    return _Card(title: 'Güncelleme', children: [
+      _Button('Güncelleme kontrol et', _checkForUpdate,
+          enabled: !_checkingUpdate),
+      if (_updateStatus.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(_updateStatus,
+              style: TextStyle(color: Theme.of(context).hintColor)),
+        ).marginOnly(left: _kContentHMargin),
+    ]);
   }
 
   Widget keyboardShortcuts() {

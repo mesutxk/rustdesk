@@ -18,6 +18,7 @@ class UsersPanel extends StatefulWidget {
 class _UsersPanelState extends State<UsersPanel> {
   Timer? _timer;
   Timer? _chatTimer;
+  Worker? _openWorker;
 
   @override
   void initState() {
@@ -30,10 +31,18 @@ class _UsersPanelState extends State<UsersPanel> {
     _chatTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted && gFFI.userModel.isLogin) UserChat.pollUnread();
     });
+    // Bildirime tıklanınca o kişinin sohbetini aç.
+    _openWorker = ever(UserChat.openRequest, (String? name) {
+      if (name == null || !mounted || UserChat.openWith != null) return;
+      final match = gFFI.groupModel.users.where((u) => u.name == name);
+      if (match.isEmpty) return;
+      UserChat.open(context, match.first);
+    });
   }
 
   @override
   void dispose() {
+    _openWorker?.dispose();
     _timer?.cancel();
     _chatTimer?.cancel();
     super.dispose();

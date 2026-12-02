@@ -124,6 +124,31 @@ class ChatAudio {
   static int _nidWindow = 0;
   static bool _nidAdded = false;
   static Timer? _nidTimer;
+  static void Function()? _onClick;
+  static Timer? _clickPoll;
+  static Pointer<Uint8>? _msg;
+
+  // Balona tıklanınca simge, pencerenin kuyruğuna 0x8001 iletisi bırakır
+  // (lParam'ın düşük kelimesi 0x405 = NIN_BALLOONUSERCLICK). Pencere bu
+  // iş parçacığında oluştuğu için kuyruğu burada yoklarız.
+  static void _pollClicks() {
+    final window = _nidWindow;
+    if (window == 0) return;
+    final peek = DynamicLibrary.open('user32.dll').lookupFunction<
+        Int32 Function(Pointer<Uint8>, IntPtr, Uint32, Uint32, Uint32),
+        int Function(Pointer<Uint8>, int, int, int, int)>('PeekMessageW');
+    final msg = _msg ??= calloc<Uint8>(64);
+    while (peek(msg, window, 0x8001, 0x8001, 1) != 0) {
+      final lParam = ByteData.view(msg.asTypedList(64).buffer,
+              msg.asTypedList(64).offsetInBytes, 64)
+          .getInt64(24, Endian.little);
+      if ((lParam & 0xFFFF) == 0x405) {
+        final click = _onClick;
+        _onClick = null;
+        click?.call();
+      }
+    }
+  }
 
   static void _windowsNotify(String title, String body, bool sound) {
     final user32 = DynamicLibrary.open('user32.dll');
@@ -187,12 +212,16 @@ class ChatAudio {
       calloc.free(alias);
     }
 
+    _clickPoll ??=
+        Timer.periodic(const Duration(milliseconds: 200), (_) => _pollClicks());
     _nidTimer?.cancel();
-    _nidTimer = Timer(const Duration(seconds: 12), () {
+    _nidTimer = Timer(const Duration(seconds: 25), () {
       if (_nidAdded && _nid != null) {
         shellNotify(_nimDelete, _nid!);
         _nidAdded = false;
       }
+      _clickPoll?.cancel();
+      _clickPoll = null;
     });
   }
 
@@ -208,10 +237,12 @@ class ChatAudio {
     }
   }
 
+  /// [onClick]: bildirime tıklanınca çalışır (yalnızca Windows balonunda).
   static Future<void> notify(String title, String body,
-      {bool sound = true}) async {
+      {bool sound = true, void Function()? onClick}) async {
     try {
       if (Platform.isWindows) {
+        _onClick = onClick;
         _windowsNotify(title, body, sound);
       } else if (Platform.isLinux) {
         await Process.start('notify-send', ['-a', 'Bizmed Destek', title, body],

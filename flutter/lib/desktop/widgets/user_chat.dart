@@ -170,13 +170,13 @@ class UserChat {
           showToast('${nudgedBy.join(', ')} size titreşim gönderdi');
           ChatAudio.notify(
               'Bizmed Destek', '${nudgedBy.join(', ')} size titreşim gönderdi!',
-              sound: !muted);
+              sound: !muted, onClick: () => requestOpen(nudgedBy.first));
           shakeWindow();
         } else {
           showToast('Yeni mesajınız var');
           ChatAudio.notify('Bizmed Destek',
               '${senders.join(', ')}: yeni mesaj gönderdi',
-              sound: !muted);
+              sound: !muted, onClick: () => requestOpen(senders.first));
         }
       }
     } catch (e) {
@@ -219,6 +219,21 @@ class UserChat {
       debugPrint('chat nudge: $e');
       return 'Titreşim gönderilemedi';
     }
+  }
+
+  /// Bildirime tıklanınca sohbeti açması istenen kullanıcı (UsersPanel dinler).
+  static final Rxn<String> openRequest = Rxn<String>();
+
+  static Future<void> requestOpen(String name) async {
+    try {
+      if (await windowManager.isMinimized()) await windowManager.restore();
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      debugPrint('bring to front: $e');
+    }
+    openRequest.value = null;
+    openRequest.value = name;
   }
 
   static bool _shaking = false;
@@ -435,8 +450,10 @@ class _ChatDialogState extends State<_ChatDialog> {
       UserChat.unread.remove(widget.user.name);
       if (added) _toBottom();
       if (nudged) {
-        ChatAudio.notify('Bizmed Destek', '${widget.user.name} size titreşim gönderdi!',
-            sound: !UserChat.muted);
+        ChatAudio.notify(
+            'Bizmed Destek', '${widget.user.name} size titreşim gönderdi!',
+            sound: !UserChat.muted,
+            onClick: () => UserChat.requestOpen(widget.user.name));
         UserChat.shakeWindow();
       }
     } finally {

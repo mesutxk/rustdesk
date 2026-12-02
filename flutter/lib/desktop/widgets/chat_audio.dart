@@ -1,6 +1,7 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -115,36 +116,100 @@ class ChatAudio {
     return _player != null;
   }
 
-  // Sağ alt köşede sistem bildirimi (Windows'ta bildirim sesiyle birlikte).
-  static const _toastScript = r'''
-$ErrorActionPreference = 'Stop'
-[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
-[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
-$t = [Security.SecurityElement]::Escape($env:BZ_TITLE)
-$b = [Security.SecurityElement]::Escape($env:BZ_BODY)
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template=""ToastGeneric""><text>$t</text><text>$b</text></binding></visual><audio src=""ms-winsoundevent:Notification.IM""/></toast>")
-$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
-''';
+  // Sağ altta sistem bildirimi ve bildirim sesi. Windows'ta PowerShell'e ya da
+  // eklentiye bağlı değil: Shell_NotifyIcon balonu + PlaySound (winmm).
+  static const _nimAdd = 0, _nimModify = 1, _nimDelete = 2;
+  static const _sizeofNid = 976;
+  static Pointer<Uint8>? _nid;
+  static int _nidWindow = 0;
+  static bool _nidAdded = false;
+  static Timer? _nidTimer;
+
+  static void _windowsNotify(String title, String body) {
+    final user32 = DynamicLibrary.open('user32.dll');
+    final shell32 = DynamicLibrary.open('shell32.dll');
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final winmm = DynamicLibrary.open('winmm.dll');
+
+    final shellNotify = shell32.lookupFunction<
+        Int32 Function(Uint32, Pointer<Uint8>),
+        int Function(int, Pointer<Uint8>)>('Shell_NotifyIconW');
+
+    if (_nid == null) {
+      final createWindow = user32.lookupFunction<
+          IntPtr Function(Int32, Pointer<Utf16>, Pointer<Utf16>, Int32, Int32,
+              Int32, Int32, Int32, IntPtr, IntPtr, IntPtr, IntPtr),
+          int Function(int, Pointer<Utf16>, Pointer<Utf16>, int, int, int, int,
+              int, int, int, int, int)>('CreateWindowExW');
+      final loadIcon = user32.lookupFunction<IntPtr Function(IntPtr, IntPtr),
+          int Function(int, int)>('LoadIconW');
+      final getModule = kernel32.lookupFunction<
+          IntPtr Function(Pointer<Utf16>),
+          int Function(Pointer<Utf16>)>('GetModuleHandleW');
+
+      // Mesaj penceresi: yalnızca bildirim simgesine sahiplik eder, görünmez.
+      final cls = 'STATIC'.toNativeUtf16();
+      final empty = ''.toNativeUtf16();
+      _nidWindow = createWindow(0, cls, empty, 0, 0, 0, 0, 0, -3, 0, 0, 0);
+      calloc.free(cls);
+      calloc.free(empty);
+      if (_nidWindow == 0) return;
+      var icon = loadIcon(getModule(nullptr), 101);
+      if (icon == 0) icon = loadIcon(0, 32512);
+      _nid = calloc<Uint8>(_sizeofNid);
+      final d = _nidData();
+      d.setUint32(0, _sizeofNid, Endian.little);
+      d.setInt64(8, _nidWindow, Endian.little);
+      d.setUint32(16, 1, Endian.little);
+      d.setInt64(32, icon, Endian.little);
+    }
+
+    final d = _nidData();
+    // NIF_MESSAGE | NIF_ICON | NIF_INFO
+    d.setUint32(20, 0x1 | 0x2 | 0x10, Endian.little);
+    d.setUint32(24, 0x8001, Endian.little);
+    _writeWide(d, 304, body, 256);
+    _writeWide(d, 820, title, 64);
+    // NIIF_INFO | NIIF_NOSOUND (sesi aşağıda biz çalıyoruz)
+    d.setUint32(948, 0x1 | 0x10, Endian.little);
+    shellNotify(_nidAdded ? _nimModify : _nimAdd, _nid!);
+    if (!_nidAdded) {
+      _nidAdded = true;
+      shellNotify(_nimModify, _nid!);
+    }
+
+    final playSound = winmm.lookupFunction<
+        Int32 Function(Pointer<Utf16>, IntPtr, Uint32),
+        int Function(Pointer<Utf16>, int, int)>('PlaySoundW');
+    final alias = 'SystemNotification'.toNativeUtf16();
+    playSound(alias, 0, 0x10000 | 0x1); // SND_ALIAS | SND_ASYNC
+    calloc.free(alias);
+
+    _nidTimer?.cancel();
+    _nidTimer = Timer(const Duration(seconds: 12), () {
+      if (_nidAdded && _nid != null) {
+        shellNotify(_nimDelete, _nid!);
+        _nidAdded = false;
+      }
+    });
+  }
+
+  static ByteData _nidData() {
+    final list = _nid!.asTypedList(_sizeofNid);
+    return ByteData.view(list.buffer, list.offsetInBytes, _sizeofNid);
+  }
+
+  static void _writeWide(ByteData d, int offset, String text, int maxChars) {
+    for (var i = 0; i < maxChars; i++) {
+      final unit = i < text.length && i < maxChars - 1 ? text.codeUnitAt(i) : 0;
+      d.setUint16(offset + i * 2, unit, Endian.little);
+    }
+  }
 
   static Future<void> notify(String title, String body) async {
     try {
       if (Platform.isWindows) {
-        final encoded = base64.encode(
-            _toastScript.codeUnits.expand((c) => [c & 0xff, c >> 8]).toList());
-        await Process.start(
-            'powershell',
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-WindowStyle',
-              'Hidden',
-              '-EncodedCommand',
-              encoded
-            ],
-            environment: {'BZ_TITLE': title, 'BZ_BODY': body},
-            mode: ProcessStartMode.detached);
+        _windowsNotify(title, body);
       } else if (Platform.isLinux) {
         await Process.start('notify-send', ['-a', 'Bizmed Destek', title, body],
             mode: ProcessStartMode.detached);

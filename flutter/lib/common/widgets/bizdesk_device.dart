@@ -66,6 +66,14 @@ Future<void> showBizdeskDeviceProperties(String id) async {
   }
   var groupId = (info['group_id'] ?? '').toString();
   if (!groups.containsKey(groupId)) groupId = '';
+  final hasCustomers = info['customers'] is List;
+  final customers = <String, String>{'': 'Müşterisiz'};
+  for (final c in (info['customers'] as List? ?? const [])) {
+    customers[c['id'].toString()] = c['name'].toString();
+  }
+  var customerId = (info['customer_id'] ?? '').toString();
+  if (!customers.containsKey(customerId)) customerId = '';
+  var customerOpen = false;
   final hasPassword = info['has_password'] == true;
   var clearPassword = false;
   var hidden = true;
@@ -87,6 +95,7 @@ Future<void> showBizdeskDeviceProperties(String id) async {
               'id': id,
               'alias': alias.text,
               'group_id': groupId,
+              if (hasCustomers) 'customer_id': customerId,
               'note': note.text,
               'password': clearPassword ? '' : password.text,
               'clear_password': clearPassword,
@@ -220,6 +229,44 @@ Future<void> showBizdeskDeviceProperties(String id) async {
                       .toList(),
                 ),
               ),
+            if (hasCustomers) ...[
+              const SizedBox(height: 14),
+              InkWell(
+                onTap: () => setState(() => customerOpen = !customerOpen),
+                child: InputDecorator(
+                  decoration: box('Müşteri',
+                      suffix: Icon(customerOpen
+                          ? Icons.arrow_drop_up
+                          : Icons.arrow_drop_down)),
+                  child: Text(customers[customerId] ?? 'Müşterisiz',
+                      overflow: TextOverflow.ellipsis),
+                ),
+              ),
+              if (customerOpen)
+                Container(
+                  margin: const EdgeInsets.only(top: 6),
+                  constraints: const BoxConstraints(maxHeight: 170),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Theme.of(context).dividerColor),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: customers.entries
+                        .map((c) => ListTile(
+                              dense: true,
+                              selected: c.key == customerId,
+                              title: Text(c.value,
+                                  overflow: TextOverflow.ellipsis),
+                              onTap: () => setState(() {
+                                customerId = c.key;
+                                customerOpen = false;
+                              }),
+                            ))
+                        .toList(),
+                  ),
+                ),
+            ],
             const SizedBox(height: 14),
             TextField(
               controller: note,

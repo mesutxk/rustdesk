@@ -69,6 +69,7 @@ Future<void> showBizdeskDeviceProperties(String id) async {
   final hasPassword = info['has_password'] == true;
   var clearPassword = false;
   var hidden = true;
+  var groupOpen = false;
   var busy = false;
   var error = '';
 
@@ -180,20 +181,45 @@ Future<void> showBizdeskDeviceProperties(String id) async {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: DropdownButtonFormField<String>(
-                  value: groupId,
-                  isExpanded: true,
-                  decoration: box('Grup'),
-                  items: groups.entries
-                      .map((g) => DropdownMenuItem(
-                          value: g.key,
-                          child:
-                              Text(g.value, overflow: TextOverflow.ellipsis)))
-                      .toList(),
-                  onChanged: (v) => setState(() => groupId = v ?? ''),
+                child: InkWell(
+                  onTap: () => setState(() => groupOpen = !groupOpen),
+                  child: InputDecorator(
+                    decoration: box('Grup',
+                        suffix: Icon(
+                            groupOpen
+                                ? Icons.arrow_drop_up
+                                : Icons.arrow_drop_down)),
+                    child: Text(groups[groupId] ?? 'Grupsuz',
+                        overflow: TextOverflow.ellipsis),
+                  ),
                 ),
               ),
             ]),
+            // Açılır menü yerine pencerenin içinde liste (üstte yanlış yerde açılıyordu).
+            if (groupOpen)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                constraints: const BoxConstraints(maxHeight: 170),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Theme.of(context).dividerColor),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: groups.entries
+                      .map((g) => ListTile(
+                            dense: true,
+                            selected: g.key == groupId,
+                            title:
+                                Text(g.value, overflow: TextOverflow.ellipsis),
+                            onTap: () => setState(() {
+                              groupId = g.key;
+                              groupOpen = false;
+                            }),
+                          ))
+                      .toList(),
+                ),
+              ),
             const SizedBox(height: 14),
             TextField(
               controller: note,

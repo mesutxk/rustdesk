@@ -167,9 +167,9 @@ class UserChat {
       if (senders.isNotEmpty) {
         final nudgedBy = senders.where(nudges.contains).toList();
         if (nudgedBy.isNotEmpty) {
-          showToast('${nudgedBy.join(', ')} sizi dürttü');
+          showToast('${nudgedBy.join(', ')} size titreşim gönderdi');
           ChatAudio.notify(
-              'Bizmed Destek', '${nudgedBy.join(', ')} sizi dürttü!',
+              'Bizmed Destek', '${nudgedBy.join(', ')} size titreşim gönderdi!',
               sound: !muted);
           shakeWindow();
         } else {
@@ -213,11 +213,11 @@ class UserChat {
           headers: _jsonHeaders(),
           body: jsonEncode({'to': peer, 'kind': 'nudge'}));
       if (resp.statusCode == 200) return null;
-      if (resp.statusCode == 429) return 'Çok sık dürtüyorsunuz, biraz bekleyin';
-      return 'Dürtme gönderilemedi';
+      if (resp.statusCode == 429) return 'Çok sık titreşim gönderiyorsunuz, biraz bekleyin';
+      return 'Titreşim gönderilemedi';
     } catch (e) {
       debugPrint('chat nudge: $e');
-      return 'Dürtme gönderilemedi';
+      return 'Titreşim gönderilemedi';
     }
   }
 
@@ -435,7 +435,7 @@ class _ChatDialogState extends State<_ChatDialog> {
       UserChat.unread.remove(widget.user.name);
       if (added) _toBottom();
       if (nudged) {
-        ChatAudio.notify('Bizmed Destek', '${widget.user.name} sizi dürttü!',
+        ChatAudio.notify('Bizmed Destek', '${widget.user.name} size titreşim gönderdi!',
             sound: !UserChat.muted);
         UserChat.shakeWindow();
       }
@@ -780,7 +780,7 @@ class _ChatDialogState extends State<_ChatDialog> {
       return Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(Icons.vibration, size: 20, color: textColor),
         const SizedBox(width: 6),
-        Text(m['mine'] == true ? 'Dürttünüz' : 'Sizi dürttü',
+        Text(m['mine'] == true ? 'Titreşim gönderildi' : 'Size titreşim gönderdi',
             style: _messageStyle(textColor)
                 .copyWith(fontStyle: FontStyle.italic)),
       ]);
@@ -906,7 +906,7 @@ class _ChatDialogState extends State<_ChatDialog> {
       case 'file':
         return 'Dosya: ${(m['name'] ?? '').toString()}';
       case 'nudge':
-        return 'Dürtme';
+        return 'Titreşim';
       default:
         return (m['text'] ?? '').toString();
     }
@@ -1104,7 +1104,7 @@ class _ChatDialogState extends State<_ChatDialog> {
             onPressed: _status.isEmpty ? _startVoice : null,
             icon: const Icon(Icons.mic_none, size: 20)),
         IconButton(
-            tooltip: 'Dürt (karşı tarafın ekranını titret)',
+            tooltip: 'Titreşim gönder (karşı tarafın ekranını titretir)',
             onPressed: _nudge,
             icon: const Icon(Icons.vibration, size: 20)),
         IconButton(
